@@ -5,12 +5,12 @@ import "./App.css";
 
 interface RewriteResult {
   original: string;
-  rewritten: string;
+  rewrites: string[];
 }
 
 function App() {
   const [inputText, setInputText] = useState("");
-  const [outputText, setOutputText] = useState("");
+  const [rewrites, setRewrites] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const [hotkeyResult, setHotkeyResult] = useState<RewriteResult | null>(null);
@@ -20,7 +20,7 @@ function App() {
     const unlisten = window.listen<RewriteResult>("rewrite-result", (event) => {
       setHotkeyResult(event.payload);
       setInputText(event.payload.original);
-      setOutputText(event.payload.rewritten);
+      setRewrites(event.payload.rewrites);
     });
 
     return () => {
@@ -36,11 +36,11 @@ function App() {
 
     setIsLoading(true);
     setError("");
-    setOutputText("");
+    setRewrites([]);
 
     try {
-      const result = await invoke<string>("rewrite_text", { text: inputText });
-      setOutputText(result);
+      const result = await invoke<string[]>("rewrite_text", { text: inputText });
+      setRewrites(result);
     } catch (err) {
       setError(`Error: ${err}`);
     } finally {
@@ -73,17 +73,26 @@ function App() {
         {error && <p style={{ color: "red" }}>{error}</p>}
       </div>
 
-      {outputText && (
+      {rewrites.length > 0 && (
         <div className="rewriter-section">
-          <h2>Rewritten Text</h2>
-          <textarea
-            value={outputText}
-            readOnly
-            rows={6}
-          />
-          <button onClick={() => navigator.clipboard.writeText(outputText)}>
-            Copy to Clipboard
-          </button>
+          <h2>Rewritten Versions</h2>
+          {rewrites.map((rewrite, index) => (
+            <div key={index} style={{ marginBottom: "1rem" }}>
+              <h3>Version {index + 1}</h3>
+              <textarea
+                value={rewrite}
+                readOnly
+                rows={4}
+                style={{ marginBottom: "0.5rem" }}
+              />
+              <button 
+                onClick={() => navigator.clipboard.writeText(rewrite)}
+                style={{ marginBottom: "1rem" }}
+              >
+                Copy Version {index + 1}
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </main>

@@ -5,7 +5,7 @@ use tauri::{Manager, Emitter};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 #[tauri::command]
-async fn rewrite_text(text: &str) -> Result<String, String> {
+async fn rewrite_text(text: &str) -> Result<Vec<String>, String> {
     call_ollama(text).await
 }
 
@@ -38,14 +38,14 @@ async fn rewrite_selected_text(app: tauri::AppHandle) -> Result<(), String> {
     }
     
     // Rewrite the text
-    let rewritten = call_ollama(&selected_text).await?;
+    let rewrites = call_ollama(&selected_text).await?;
     
     // Show result in a window
     let window = app.get_webview_window("main").ok_or("Main window not found")?;
     window
         .emit("rewrite-result", RewriteResult {
             original: selected_text,
-            rewritten,
+            rewrites,
         })
         .map_err(|e| format!("Failed to emit event: {}", e))?;
     
@@ -59,14 +59,14 @@ async fn rewrite_selected_text(app: tauri::AppHandle) -> Result<(), String> {
 #[derive(Clone, serde::Serialize)]
 struct RewriteResult {
     original: String,
-    rewritten: String,
+    rewrites: Vec<String>,
 }
 
-async fn call_ollama(text: &str) -> Result<String, String> {
+async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
     let client = Client::new();
     
-    // Construct the prompt
-    let prompt = format!("Rewrite the following text:\n\n{}", text);
+    // Construct the prompt requesting JSON format with exactly 3 rewrites
+    let prompt = create_prompt(text);
     
     // Call Ollama API
     let response = client
@@ -74,7 +74,8 @@ async fn call_ollama(text: &str) -> Result<String, String> {
         .json(&json!({
             "model": "ministral-3:14b",
             "prompt": prompt,
-            "stream": false
+            "stream": false,
+            "format": "json"
         }))
         .send()
         .await
@@ -86,12 +87,32 @@ async fn call_ollama(text: &str) -> Result<String, String> {
         .await
         .map_err(|e| format!("Failed to parse response: {}", e))?;
     
-    let result = body["response"]
+    let response_text = body["response"]
         .as_str()
-        .ok_or("No response field in API response".to_string())?
-        .to_string();
+        .ok_or("No response field in API response".to_string())?;
+    
+    // Debug: print the extracted response text
+    eprintln!("[DEBUG] Extracted response text: {}", response_text);
+    
+    // Parse the JSON object from the response
+    let response_json: serde_json::Value = serde_json::from_str(response_text)
+        .map_err(|e| format!("Failed to parse JSON rewrites: {}. Response was: {}", e, response_text))?;
+    
+    // Extract the three rewrites from the array
+    let rewrites_array = response_json["rewrites"]
+        .as_array()
+        .ok_or("Missing rewrites array".to_string())?;
+    
+    if rewrites_array.len() != 3 {
+        return Err(format!("Expected 3 rewrites, got {}", rewrites_array.len()));
+    }
+    
+    let rewrites: Vec<String> = rewrites_array
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
 
-    Ok(result)
+    Ok(rewrites)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -123,4 +144,31 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn create_prompt(user_text: &str) -> String {
+    // 1. We use r#""# for the raw string. 
+    // 2. We write standard JSON { } without any escaping.
+    // 3. We use a clear placeholder ({{INPUT}}) for the variable.
+    let template = r#"You are a text rewriting expert.
+    Rewrite the following text in exactly 3 different ways. Return ONLY a JSON array with exactly 3 strings, nothing else. No explanations, no markdown, just the JSON array.
+    RETURN ONLY valid JSON in this exact format:
+
+{
+  "rewrites": [
+    "first rewrite",
+    "second rewrite",
+    "third rewrite"
+  ]
+}
+
+Example:
+Original: "The quick brown fox"
+Response: { "rewrites": ["A swift auburn fox", "The fast brown fox", "A rapid russet fox"] }
+
+Now rewrite this text:
+{{INPUT}}"#;
+
+    // This is the magic. No format! macro parsing means no escaping hell.
+    template.replace("{{INPUT}}", user_text)
 }
