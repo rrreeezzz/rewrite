@@ -1,11 +1,19 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Copy, Zap, CheckCircle2 } from "lucide-react";
+import { Copy, Zap, CheckCircle2, Settings } from "lucide-react";
 import { Toast } from "./components/Toast";
+import { SettingsModal } from "./components/SettingsModal";
 import "./index.css";
 
-const MAX_TEXT_LENGTH = 5000;
+interface AppConfig {
+  ollamaUrl: string;
+  model: string;
+  maxTextLength: number;
+  requestTimeoutSecs: number;
+  numRewrites: number;
+  globalShortcut: string;
+}
 
 interface RewriteResult {
   original: string;
@@ -19,9 +27,21 @@ function App() {
   const [error, setError] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showToast, setShowToast] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [config, setConfig] = useState<AppConfig>({
+    ollamaUrl: "http://localhost:11434",
+    model: "ministral-3:14b",
+    maxTextLength: 5000,
+    requestTimeoutSecs: 30,
+    numRewrites: 3,
+    globalShortcut: "CommandOrControl+Shift+M",
+  });
   const toastTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
+    // Load config on mount
+    loadConfig();
+
     const window = getCurrentWebviewWindow();
     
     // Listen for rewrite results
@@ -49,6 +69,16 @@ function App() {
       }
     };
   }, []);
+
+  const loadConfig = async () => {
+    try {
+      const loadedConfig = await invoke<AppConfig>("get_config");
+      setConfig(loadedConfig);
+    } catch (err) {
+      console.error("Failed to load config:", err);
+      // Continue with defaults
+    }
+  };
 
   async function rewriteText() {
     if (!inputText.trim()) {
@@ -100,12 +130,21 @@ function App() {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white p-8">
       {/* Header */}
       <div className="max-w-7xl mx-auto mb-12">
-        <div className="flex items-center gap-3 mb-4">
-          <Zap className="w-8 h-8 text-blue-400" />
-          <h1 className="text-4xl font-bold">Text Rewriter</h1>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <Zap className="w-8 h-8 text-blue-400" />
+            <h1 className="text-4xl font-bold">Text Rewriter</h1>
+          </div>
+          <button
+            onClick={() => setShowSettings(true)}
+            className="p-2 hover:bg-slate-700 rounded-lg transition-colors"
+            aria-label="Settings"
+          >
+            <Settings className="w-6 h-6 text-slate-400 hover:text-white" />
+          </button>
         </div>
         <p className="text-slate-400 text-sm">
-          ✨ Select text anywhere and press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Cmd+Shift+M</kbd> (macOS) or <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Ctrl+Shift+M</kbd> to rewrite it!<br />
+          ✨ Select text anywhere and press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">{config.globalShortcut}</kbd> to rewrite it!<br />
           ⌨️ Or press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Ctrl+Enter</kbd> / <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Cmd+Enter</kbd> to submit from the text area.
         </p>
       </div>
@@ -118,13 +157,13 @@ function App() {
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-semibold">Original Text</h2>
               <span className={`text-sm font-mono ${
-                inputText.length > MAX_TEXT_LENGTH 
+                inputText.length > config.maxTextLength 
                   ? "text-red-400" 
-                  : inputText.length > MAX_TEXT_LENGTH * 0.9 
+                  : inputText.length > config.maxTextLength * 0.9 
                     ? "text-yellow-400" 
                     : "text-slate-500"
               }`}>
-                {inputText.length} / {MAX_TEXT_LENGTH}
+                {inputText.length} / {config.maxTextLength}
               </span>
             </div>
             <textarea
@@ -134,7 +173,7 @@ function App() {
               placeholder="Paste or type text here..."
               disabled={isLoading}
               className={`w-full h-48 bg-slate-900 text-white placeholder-slate-500 rounded px-4 py-3 border ${
-                inputText.length > MAX_TEXT_LENGTH
+                inputText.length > config.maxTextLength
                   ? "border-red-500 focus:border-red-500 focus:ring-red-500/20"
                   : "border-slate-600 focus:border-blue-500 focus:ring-blue-500/20"
               } focus:outline-none focus:ring-2 resize-none disabled:opacity-50 transition-all`}
@@ -148,9 +187,9 @@ function App() {
 
             <button
               onClick={rewriteText}
-              disabled={isLoading || inputText.length > MAX_TEXT_LENGTH || inputText.trim().length === 0}
+              disabled={isLoading || inputText.length > config.maxTextLength || inputText.trim().length === 0}
               className={`mt-6 w-full py-3 px-4 rounded-lg font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
-                isLoading || inputText.length > MAX_TEXT_LENGTH || inputText.trim().length === 0
+                isLoading || inputText.length > config.maxTextLength || inputText.trim().length === 0
                   ? "bg-slate-600 text-slate-300 cursor-not-allowed"
                   : "bg-blue-600 hover:bg-blue-700 text-white shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
               }`}
@@ -225,6 +264,15 @@ function App() {
       </div>
 
       <Toast show={showToast} message="Copied to clipboard!" />
+      <SettingsModal
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+        onSaved={(newConfig) => {
+          setConfig(newConfig);
+          setShowToast(true);
+          setTimeout(() => setShowToast(false), 2000);
+        }}
+      />
     </div>
   );
 }

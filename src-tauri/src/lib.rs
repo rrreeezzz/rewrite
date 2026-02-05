@@ -1,49 +1,109 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod config;
+
+use config::AppConfig;
 use reqwest::Client;
 use serde_json::json;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{Manager, Emitter};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_store::StoreExt;
 use log::{debug, error};
 
-// Maximum allowed text length (characters)
-const MAX_TEXT_LENGTH: usize = 5000;
-
-// Request timeout in seconds
-const REQUEST_TIMEOUT_SECS: u64 = 30;
+const STORE_FILE: &str = "settings.json";
+const CONFIG_KEY: &str = "app_config";
 
 // Global HTTP client for connection reuse
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
-fn get_http_client() -> &'static Client {
-    HTTP_CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-            .expect("Failed to create HTTP client")
-    })
+fn get_http_client(timeout_secs: u64) -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .expect("Failed to create HTTP client")
+}
+
+/// Load configuration from store
+fn load_config(app: &tauri::AppHandle) -> AppConfig {
+    let store = app.store(STORE_FILE).expect("Failed to get store");
+    
+    match store.get(CONFIG_KEY) {
+        Some(value) => {
+            serde_json::from_value(value.clone()).unwrap_or_else(|e| {
+                error!("Failed to deserialize config: {}, using defaults", e);
+                AppConfig::default()
+            })
+        }
+        None => {
+            debug!("No config found, using defaults");
+            AppConfig::default()
+        }
+    }
+}
+
+/// Save configuration to store
+fn save_config(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), String> {
+    let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
+    
+    let value = serde_json::to_value(config)
+        .map_err(|e| format!("Failed to serialize config: {}", e))?;
+    
+    store.set(CONFIG_KEY, value);
+    store.save().map_err(|e| format!("Failed to save store: {}", e))?;
+    
+    Ok(())
 }
 
 #[tauri::command]
-async fn rewrite_text(text: &str) -> Result<Vec<String>, String> {
+async fn get_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
+    Ok(load_config(&app))
+}
+
+#[tauri::command]
+async fn update_config(app: tauri::AppHandle, config: AppConfig) -> Result<(), String> {
+    // Validate the configuration
+    config.validate()?;
+    
+    // Save to store
+    save_config(&app, &config)?;
+    
+    debug!("Configuration updated successfully");
+    Ok(())
+}
+
+#[tauri::command]
+async fn reset_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
+    let default_config = AppConfig::default();
+    save_config(&app, &default_config)?;
+    
+    debug!("Configuration reset to defaults");
+    Ok(default_config)
+}
+
+#[tauri::command]
+async fn rewrite_text(app: tauri::AppHandle, text: &str) -> Result<Vec<String>, String> {
+    let config = load_config(&app);
+    
     // Validate text length
     if text.trim().is_empty() {
         return Err("Text cannot be empty".to_string());
     }
-    if text.len() > MAX_TEXT_LENGTH {
+    if text.len() > config.max_text_length {
         return Err(format!(
             "Text is too long ({} characters). Maximum allowed is {} characters.",
             text.len(),
-            MAX_TEXT_LENGTH
+            config.max_text_length
         ));
     }
     
-    call_ollama(text).await
+    call_ollama(text, &config).await
 }
 
 #[tauri::command]
 async fn rewrite_selected_text(app: tauri::AppHandle) -> Result<(), String> {
+    let config = load_config(&app);
+    
     // Get clipboard plugin
     let clipboard = app.state::<tauri_plugin_clipboard_manager::Clipboard<tauri::Wry>>();
     
@@ -71,16 +131,16 @@ async fn rewrite_selected_text(app: tauri::AppHandle) -> Result<(), String> {
     if selected_text.trim().is_empty() {
         return Err("No text in clipboard".to_string());
     }
-    if selected_text.len() > MAX_TEXT_LENGTH {
+    if selected_text.len() > config.max_text_length {
         return Err(format!(
             "Selected text is too long ({} characters). Maximum allowed is {} characters.",
             selected_text.len(),
-            MAX_TEXT_LENGTH
+            config.max_text_length
         ));
     }
     
     // Rewrite the text
-    let rewrites = call_ollama(&selected_text).await?;
+    let rewrites = call_ollama(&selected_text, &config).await?;
     
     // Show result in a window
     let window = app.get_webview_window("main").ok_or("Main window not found")?;
@@ -104,17 +164,17 @@ struct RewriteResult {
     rewrites: Vec<String>,
 }
 
-async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
-    let client = get_http_client();
+async fn call_ollama(text: &str, config: &AppConfig) -> Result<Vec<String>, String> {
+    let client = get_http_client(config.request_timeout_secs);
     
-    // Construct the prompt requesting JSON format with exactly 3 rewrites
-    let prompt = create_prompt(text);
+    // Construct the prompt requesting JSON format with configured number of rewrites
+    let prompt = create_prompt(text, config.num_rewrites);
     
     // Call Ollama API
     let response = client
-        .post("http://localhost:11434/api/generate")
+        .post(&config.api_url())
         .json(&json!({
-            "model": "ministral-3:14b",
+            "model": config.model,
             "prompt": prompt,
             "stream": false,
             "format": "json"
@@ -140,13 +200,13 @@ async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
     let response_json: serde_json::Value = serde_json::from_str(response_text)
         .map_err(|e| format!("Failed to parse JSON rewrites: {}. Response was: {}", e, response_text))?;
     
-    // Extract the three rewrites from the array
+    // Extract the rewrites from the array
     let rewrites_array = response_json["rewrites"]
         .as_array()
         .ok_or("Missing rewrites array".to_string())?;
     
-    if rewrites_array.len() != 3 {
-        return Err(format!("Expected 3 rewrites, got {}", rewrites_array.len()));
+    if rewrites_array.len() != config.num_rewrites as usize {
+        return Err(format!("Expected {} rewrites, got {}", config.num_rewrites, rewrites_array.len()));
     }
     
     let rewrites: Vec<String> = rewrites_array
@@ -167,13 +227,18 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![rewrite_text, rewrite_selected_text])
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            rewrite_text,
+            rewrite_selected_text,
+            get_config,
+            update_config,
+            reset_config
+        ])
         .setup(|app| {
-            // Register global shortcut: Cmd+Shift+M (macOS) or Ctrl+Shift+R (others)
-            #[cfg(target_os = "macos")]
-            let shortcut = "CommandOrControl+Shift+M";
-            #[cfg(not(target_os = "macos"))]
-            let shortcut = "Ctrl+Shift+M";
+            // Load config to get the shortcut
+            let config = load_config(&app.handle());
+            let shortcut = config.global_shortcut.as_str();
             
             app.global_shortcut()
                 .on_shortcut(shortcut, move |app, _event, _shortcut| {
@@ -197,30 +262,30 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-fn create_prompt(user_text: &str) -> String {
-    // 1. We use r#""# for the raw string. 
-    // 2. We write standard JSON { } without any escaping.
-    // 3. We use a clear placeholder ({{INPUT}}) for the variable.
-    let template = r#"You are a text rewriting expert.
-    Rewrite the following text in exactly 3 different ways. Return ONLY a JSON array with exactly 3 strings, nothing else. No explanations, no markdown, just the JSON array.
-    RETURN ONLY valid JSON in this exact format:
+fn create_prompt(user_text: &str, num_rewrites: u8) -> String {
+    let rewrite_examples = (0..num_rewrites)
+        .map(|i| format!("    \"rewrite {}\"", i + 1))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    
+    let template = format!(r#"You are a text rewriting expert.
+Rewrite the following text in exactly {} different ways. Return ONLY a JSON object with a "rewrites" array containing exactly {} strings. No explanations, no markdown, just the JSON.
+RETURN ONLY valid JSON in this exact format:
 
-{
+{{
   "rewrites": [
-    "first rewrite",
-    "second rewrite",
-    "third rewrite"
+{}
   ]
-}
+}}
 
 Example:
 Original: "The quick brown fox"
-Response: { "rewrites": ["A swift auburn fox", "The fast brown fox", "A rapid russet fox"] }
+Response: {{ "rewrites": ["A swift auburn fox", "The fast brown fox", "A rapid russet fox"] }}
 
 Now rewrite this text:
-{{INPUT}}"#;
+{{{{INPUT}}}}"#, num_rewrites, num_rewrites, rewrite_examples);
 
-    // This is the magic. No format! macro parsing means no escaping hell.
+    // Replace the placeholder with actual user text
     template.replace("{{INPUT}}", user_text)
 }
 #[cfg(test)]
@@ -230,7 +295,7 @@ mod tests {
     #[test]
     fn test_create_prompt_simple() {
         let input = "Hello world";
-        let result = create_prompt(input);
+        let result = create_prompt(input, 3);
         
         assert!(result.contains("Hello world"));
         assert!(!result.contains("{{INPUT}}"));
@@ -239,7 +304,7 @@ mod tests {
     #[test]
     fn test_create_prompt_with_special_characters() {
         let input = "Text with \"quotes\" and 'apostrophes'";
-        let result = create_prompt(input);
+        let result = create_prompt(input, 3);
         
         assert!(result.contains("Text with \"quotes\" and 'apostrophes'"));
     }
@@ -247,7 +312,7 @@ mod tests {
     #[test]
     fn test_create_prompt_with_newlines() {
         let input = "Line 1\nLine 2\nLine 3";
-        let result = create_prompt(input);
+        let result = create_prompt(input, 3);
         
         assert!(result.contains("Line 1\nLine 2\nLine 3"));
     }
@@ -274,26 +339,10 @@ mod tests {
     }
     
     #[test]
-    fn test_text_length_validation() {
-        // Empty text
-        let empty = "";
-        assert!(empty.trim().is_empty());
-        
-        // Valid length
-        let valid = "a".repeat(5000);
-        assert!(valid.len() <= MAX_TEXT_LENGTH);
-        
-        // Too long
-        let too_long = "a".repeat(5001);
-        assert!(too_long.len() > MAX_TEXT_LENGTH);
-    }
-    
-    #[test]
     fn test_http_client_initialization() {
-        // Just verify we can get a client without panicking
-        let client = get_http_client();
-        // Call get_http_client again to verify it returns the same instance
-        let client2 = get_http_client();
-        assert!(std::ptr::eq(client, client2));
+        // Just verify we can create a client without panicking
+        let client = get_http_client(30);
+        // Verify we can create another
+        let client2 = get_http_client(60);
     }
 }
