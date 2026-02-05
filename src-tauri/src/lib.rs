@@ -1,11 +1,29 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 use reqwest::Client;
 use serde_json::json;
+use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::{Manager, Emitter};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use log::{debug, error, warn};
 
 // Maximum allowed text length (characters)
 const MAX_TEXT_LENGTH: usize = 5000;
+
+// Request timeout in seconds
+const REQUEST_TIMEOUT_SECS: u64 = 30;
+
+// Global HTTP client for connection reuse
+static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn get_http_client() -> &'static Client {
+    HTTP_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .build()
+            .expect("Failed to create HTTP client")
+    })
+}
 
 #[tauri::command]
 async fn rewrite_text(text: &str) -> Result<Vec<String>, String> {
@@ -87,7 +105,7 @@ struct RewriteResult {
 }
 
 async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
-    let client = Client::new();
+    let client = get_http_client();
     
     // Construct the prompt requesting JSON format with exactly 3 rewrites
     let prompt = create_prompt(text);
@@ -116,7 +134,7 @@ async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
         .ok_or("No response field in API response".to_string())?;
     
     // Debug: print the extracted response text
-    eprintln!("[DEBUG] Extracted response text: {}", response_text);
+    debug!("Ollama response text: {}", response_text);
     
     // Parse the JSON object from the response
     let response_json: serde_json::Value = serde_json::from_str(response_text)
@@ -141,6 +159,9 @@ async fn call_ollama(text: &str) -> Result<Vec<String>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initialize logger (RUST_LOG env variable controls level: debug, info, warn, error)
+    env_logger::init();
+    
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -159,7 +180,7 @@ pub fn run() {
                     let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Err(e) = rewrite_selected_text(app_clone.clone()).await {
-                            eprintln!("Error rewriting selected text: {}", e);
+                            error!("Error rewriting selected text: {}", e);
                             
                             // Emit error event to frontend for user notification
                             if let Some(window) = app_clone.get_webview_window("main") {
