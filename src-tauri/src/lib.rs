@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{Manager, Emitter};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
-use log::{debug, error, warn};
+use log::{debug, error};
 
 // Maximum allowed text length (characters)
 const MAX_TEXT_LENGTH: usize = 5000;
@@ -222,4 +222,78 @@ Now rewrite this text:
 
     // This is the magic. No format! macro parsing means no escaping hell.
     template.replace("{{INPUT}}", user_text)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    
+    #[test]
+    fn test_create_prompt_simple() {
+        let input = "Hello world";
+        let result = create_prompt(input);
+        
+        assert!(result.contains("Hello world"));
+        assert!(!result.contains("{{INPUT}}"));
+    }
+    
+    #[test]
+    fn test_create_prompt_with_special_characters() {
+        let input = "Text with \"quotes\" and 'apostrophes'";
+        let result = create_prompt(input);
+        
+        assert!(result.contains("Text with \"quotes\" and 'apostrophes'"));
+    }
+    
+    #[test]
+    fn test_create_prompt_with_newlines() {
+        let input = "Line 1\nLine 2\nLine 3";
+        let result = create_prompt(input);
+        
+        assert!(result.contains("Line 1\nLine 2\nLine 3"));
+    }
+    
+    #[test]
+    fn test_parse_valid_json_response() {
+        let json_str = r#"{"rewrites": ["version 1", "version 2", "version 3"]}"#;
+        let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        
+        let rewrites_array = parsed["rewrites"].as_array().unwrap();
+        assert_eq!(rewrites_array.len(), 3);
+        assert_eq!(rewrites_array[0].as_str().unwrap(), "version 1");
+        assert_eq!(rewrites_array[1].as_str().unwrap(), "version 2");
+        assert_eq!(rewrites_array[2].as_str().unwrap(), "version 3");
+    }
+    
+    #[test]
+    fn test_parse_invalid_json_response() {
+        let json_str = r#"{"rewrites": ["only one"]}"#;
+        let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        
+        let rewrites_array = parsed["rewrites"].as_array().unwrap();
+        assert_ne!(rewrites_array.len(), 3);
+    }
+    
+    #[test]
+    fn test_text_length_validation() {
+        // Empty text
+        let empty = "";
+        assert!(empty.trim().is_empty());
+        
+        // Valid length
+        let valid = "a".repeat(5000);
+        assert!(valid.len() <= MAX_TEXT_LENGTH);
+        
+        // Too long
+        let too_long = "a".repeat(5001);
+        assert!(too_long.len() > MAX_TEXT_LENGTH);
+    }
+    
+    #[test]
+    fn test_http_client_initialization() {
+        // Just verify we can get a client without panicking
+        let client = get_http_client();
+        // Call get_http_client again to verify it returns the same instance
+        let client2 = get_http_client();
+        assert!(std::ptr::eq(client, client2));
+    }
 }

@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Copy, CheckCircle2, Zap } from "lucide-react";
+import { Copy, Zap, CheckCircle2 } from "lucide-react";
+import { Toast } from "./components/Toast";
 import "./index.css";
 
 const MAX_TEXT_LENGTH = 5000;
@@ -18,6 +19,7 @@ function App() {
   const [error, setError] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showToast, setShowToast] = useState(false);
+  const toastTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     const window = getCurrentWebviewWindow();
@@ -41,6 +43,10 @@ function App() {
     return () => {
       unlistenResult.then((fn) => fn());
       unlistenError.then((fn) => fn());
+      // Cleanup timeout on unmount
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+      }
     };
   }, []);
 
@@ -68,10 +74,26 @@ function App() {
     navigator.clipboard.writeText(text);
     setCopiedIndex(index);
     setShowToast(true);
-    setTimeout(() => {
+    
+    // Clear existing timeout if any
+    if (toastTimeoutRef.current) {
+      clearTimeout(toastTimeoutRef.current);
+    }
+    
+    // Set new timeout and store the ID
+    toastTimeoutRef.current = window.setTimeout(() => {
       setCopiedIndex(null);
       setShowToast(false);
+      toastTimeoutRef.current = null;
     }, 2000);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Submit on Ctrl+Enter or Cmd+Enter
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      rewriteText();
+    }
   };
 
   return (
@@ -83,7 +105,8 @@ function App() {
           <h1 className="text-4xl font-bold">Text Rewriter</h1>
         </div>
         <p className="text-slate-400 text-sm">
-          ✨ Select text anywhere and press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Cmd+Shift+M</kbd> (macOS) or <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Ctrl+Shift+M</kbd> to rewrite it!
+          ✨ Select text anywhere and press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Cmd+Shift+M</kbd> (macOS) or <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Ctrl+Shift+M</kbd> to rewrite it!<br />
+          ⌨️ Or press <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Ctrl+Enter</kbd> / <kbd className="bg-slate-700 px-2 py-1 rounded font-mono text-xs">Cmd+Enter</kbd> to submit from the text area.
         </p>
       </div>
 
@@ -107,6 +130,7 @@ function App() {
             <textarea
               value={inputText}
               onChange={(e) => setInputText(e.currentTarget.value)}
+              onKeyDown={handleKeyDown}
               placeholder="Paste or type text here..."
               disabled={isLoading}
               className={`w-full h-48 bg-slate-900 text-white placeholder-slate-500 rounded px-4 py-3 border ${
@@ -200,13 +224,7 @@ function App() {
         </div>
       </div>
 
-      {/* Toast Notification */}
-      {showToast && (
-        <div className="fixed bottom-6 right-6 bg-green-500 text-white px-5 py-3 rounded-lg shadow-xl flex items-center gap-2 animate-fadeInOut">
-          <CheckCircle2 className="w-5 h-5" />
-          Copied to clipboard!
-        </div>
-      )}
+      <Toast show={showToast} message="Copied to clipboard!" />
     </div>
   );
 }
