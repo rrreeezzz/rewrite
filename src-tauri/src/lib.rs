@@ -4,8 +4,23 @@ use serde_json::json;
 use tauri::{Manager, Emitter};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+// Maximum allowed text length (characters)
+const MAX_TEXT_LENGTH: usize = 5000;
+
 #[tauri::command]
 async fn rewrite_text(text: &str) -> Result<Vec<String>, String> {
+    // Validate text length
+    if text.trim().is_empty() {
+        return Err("Text cannot be empty".to_string());
+    }
+    if text.len() > MAX_TEXT_LENGTH {
+        return Err(format!(
+            "Text is too long ({} characters). Maximum allowed is {} characters.",
+            text.len(),
+            MAX_TEXT_LENGTH
+        ));
+    }
+    
     call_ollama(text).await
 }
 
@@ -33,8 +48,17 @@ async fn rewrite_selected_text(app: tauri::AppHandle) -> Result<(), String> {
     let selected_text = clipboard
         .read_text()
         .map_err(|e| format!("Failed to read clipboard: {}", e))?;
+    
+    // Validate text
     if selected_text.trim().is_empty() {
         return Err("No text in clipboard".to_string());
+    }
+    if selected_text.len() > MAX_TEXT_LENGTH {
+        return Err(format!(
+            "Selected text is too long ({} characters). Maximum allowed is {} characters.",
+            selected_text.len(),
+            MAX_TEXT_LENGTH
+        ));
     }
     
     // Rewrite the text
@@ -120,6 +144,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![rewrite_text, rewrite_selected_text])
         .setup(|app| {
@@ -131,10 +156,15 @@ pub fn run() {
             
             app.global_shortcut()
                 .on_shortcut(shortcut, move |app, _event, _shortcut| {
-                    let app = app.clone();
+                    let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
-                        if let Err(e) = rewrite_selected_text(app).await {
+                        if let Err(e) = rewrite_selected_text(app_clone.clone()).await {
                             eprintln!("Error rewriting selected text: {}", e);
+                            
+                            // Emit error event to frontend for user notification
+                            if let Some(window) = app_clone.get_webview_window("main") {
+                                let _ = window.emit("rewrite-error", e.to_string());
+                            }
                         }
                     });
                 })

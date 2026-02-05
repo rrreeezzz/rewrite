@@ -4,6 +4,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Copy, CheckCircle2, Zap } from "lucide-react";
 import "./index.css";
 
+const MAX_TEXT_LENGTH = 5000;
+
 interface RewriteResult {
   original: string;
   rewrites: string[];
@@ -19,14 +21,26 @@ function App() {
 
   useEffect(() => {
     const window = getCurrentWebviewWindow();
-    const unlisten = window.listen<RewriteResult>("rewrite-result", (event) => {
+    
+    // Listen for rewrite results
+    const unlistenResult = window.listen<RewriteResult>("rewrite-result", (event) => {
       setInputText(event.payload.original);
       setRewrites(event.payload.rewrites);
       setError("");
     });
 
+    // Listen for errors from global shortcut
+    const unlistenError = window.listen<string>("rewrite-error", (event) => {
+      setError(event.payload);
+      setShowToast(false);
+      // Show the window so user can see the error
+      window.show();
+      window.setFocus();
+    });
+
     return () => {
-      unlisten.then((fn) => fn());
+      unlistenResult.then((fn) => fn());
+      unlistenError.then((fn) => fn());
     };
   }, []);
 
@@ -78,13 +92,28 @@ function App() {
         {/* Left Panel - Input */}
         <div className="flex flex-col">
           <div className="bg-slate-800 rounded-lg p-6 shadow-xl border border-slate-700">
-            <h2 className="text-xl font-semibold mb-4">Original Text</h2>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-xl font-semibold">Original Text</h2>
+              <span className={`text-sm font-mono ${
+                inputText.length > MAX_TEXT_LENGTH 
+                  ? "text-red-400" 
+                  : inputText.length > MAX_TEXT_LENGTH * 0.9 
+                    ? "text-yellow-400" 
+                    : "text-slate-500"
+              }`}>
+                {inputText.length} / {MAX_TEXT_LENGTH}
+              </span>
+            </div>
             <textarea
               value={inputText}
               onChange={(e) => setInputText(e.currentTarget.value)}
               placeholder="Paste or type text here..."
               disabled={isLoading}
-              className="w-full h-48 bg-slate-900 text-white placeholder-slate-500 rounded px-4 py-3 border border-slate-600 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 resize-none disabled:opacity-50 transition-all"
+              className={`w-full h-48 bg-slate-900 text-white placeholder-slate-500 rounded px-4 py-3 border ${
+                inputText.length > MAX_TEXT_LENGTH
+                  ? "border-red-500 focus:border-red-500 focus:ring-red-500/20"
+                  : "border-slate-600 focus:border-blue-500 focus:ring-blue-500/20"
+              } focus:outline-none focus:ring-2 resize-none disabled:opacity-50 transition-all`}
             />
 
             {error && (
@@ -95,9 +124,9 @@ function App() {
 
             <button
               onClick={rewriteText}
-              disabled={isLoading}
+              disabled={isLoading || inputText.length > MAX_TEXT_LENGTH || inputText.trim().length === 0}
               className={`mt-6 w-full py-3 px-4 rounded-lg font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
-                isLoading
+                isLoading || inputText.length > MAX_TEXT_LENGTH || inputText.trim().length === 0
                   ? "bg-slate-600 text-slate-300 cursor-not-allowed"
                   : "bg-blue-600 hover:bg-blue-700 text-white shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
               }`}
